@@ -4,6 +4,86 @@
 #include <stdexcept>
 #include <cmath>
 
+// CircuitEstimator: Estimate R1 and R2 from current measurements with varying R3
+class CircuitEstimator
+{
+public:
+  /**
+   * State vector: [R1, R2]
+   * Measurements: [R3, I_measured]
+   * V: known constant voltage
+   */
+  CircuitEstimator(double voltage) : V(voltage) {}
+
+  void init(double R1_guess, double R2_guess, bool debugOption = false)
+  {
+    x_hat.resize(2);
+    x_hat << R1_guess, R2_guess;
+    initialized = true;
+    debug = debugOption;
+  }
+
+  // Each measurement: [R3, I_measured]
+  void update(const std::vector<Eigen::Vector2d> &measurements)
+  {
+    if (!initialized)
+      throw std::runtime_error("Estimator not initialized!");
+
+    size_t n = measurements.size();
+    Eigen::VectorXd w(n);
+    Eigen::MatrixXd A(n, 2);
+
+    double R1 = x_hat(0);
+    double R2 = x_hat(1);
+
+    for (size_t i = 0; i < n; ++i)
+    {
+      double R3 = measurements[i](0);
+      double I_meas = measurements[i](1);
+      double RT = R1 + 1.0 / (1.0 / R2 + 1.0 / R3);
+
+      double I_pred = V / RT;
+      w(i) = I_pred - I_meas;
+
+      // Correct derivatives
+      double denom = R3 * (R1 + R2) + R1 * R2; // [k(x + y) + x y]
+      double dF_dR1 = -V * R3 * R3 / (denom * denom); // -k^2 v / [denom]^2
+      double dF_dR2 = -V / std::pow((R3 * R1) / (R3 + R1) + R2, 2); // -v / [ (k x)/(k + x) + y ]^2
+
+      A(i, 0) = dF_dR1;
+      A(i, 1) = dF_dR2;
+
+      if (debug)
+      {
+        std::cout << "Meas " << i << ": R3=" << R3 << ", I_meas=" << I_meas
+                  << ", I_pred=" << I_pred << ", RT=" << RT << "\n";
+        std::cout << "Jacobian: [" << A(i, 0) << ", " << A(i, 1) << "]\n";
+      }
+    }
+
+    // Gauss-Newton step
+    Eigen::MatrixXd H = A.transpose() * A;
+    Eigen::MatrixXd cx = H.inverse();
+    Eigen::VectorXd dx = cx * A.transpose() * w;
+    if (debug)
+    {
+      std::cout << "Residual vector w: " << w.transpose() << "\n";
+      std::cout << "Delta: " << dx.transpose() << "\n";
+      std::cout << "Covariance: " << cx.transpose() << "\n";
+      std::cout << "-----------------------\n";
+    }
+    x_hat -= dx;
+  }
+
+  Eigen::Vector2d state() const { return x_hat; }
+
+private:
+  Eigen::Vector2d x_hat;
+  double V;
+  bool debug = false;
+  bool initialized = false;
+};
+
 class CannonballEstimator
 {
 public:
@@ -140,43 +220,30 @@ private:
 
 int main()
 {
-  const int max_iterations = 1;
+  // Example usage of CircuitEstimator
+  double V = 50.0; // 10V supply
+  CircuitEstimator circ_est(V);
+  double R1_guess = 4;
+  double R2_guess = 4;
+  circ_est.init(R1_guess, R2_guess, false); // debug off
 
-  // Initial guess for [x_launch, v_launch, t_launch, theta_launch]
-  double x_launch_guess = 10.0;
-  double v_launch_guess = 10;
-  double t_launch_guess = 10.0;
-  double theta_launch_guess = 0.5; // radians
+  // Example measurements: [R3, I_measured]
+  std::vector<Eigen::Vector2d> circ_measurements = {
+      {4.0, 25.0},
+      {8.0,  22.05},
+      {2, 30.0}};
 
-  CannonballEstimator estimator;
-  estimator.init(x_launch_guess, v_launch_guess, t_launch_guess, theta_launch_guess, false);
+  std::cout << "Initial state: " << circ_est.state().transpose() << "\n\n";
+  const int circ_iterations = 10;
 
-  // Example measurements: [x, y, t]
-  std::vector<Eigen::Vector3d> measurements = {
-      {10.0, 25.1, 6.0},
-      {15.0, 40.4, 7.0},
-      {25.0, 41.6, 9.0},
-      {30.0, 27.5, 10.0}};
-
-  std::cout << "Initial state: " << estimator.state().transpose() << "\n\n";
-
-  for (int i = 0; i < max_iterations; ++i)
+  for (int i = 0; i < circ_iterations; ++i)
   {
-    estimator.update(measurements);
-    Eigen::Vector4d est = estimator.state();
-    std::cout << "Iteration " << i + 1 << ": Estimated state = [\n"
-              << "x_launch: " << est(0) << ",\n"
-              << "v_launch: " << est(1) << ",\n"
-              << "t_launch: " << est(2) << ",\n"
-              << "theta_launch: " << est(3) << "]\n\n";
+    circ_est.update(circ_measurements);
+    Eigen::Vector2d est = circ_est.state();
+    std::cout << "Iteration " << i + 1 << ": Estimated state = [R1: " << est(0) << ", R2: " << est(1) << "]\n";
   }
 
-  Eigen::Vector4d final_est = estimator.state();
-  std::cout << "Final estimated state after " << max_iterations << " iterations: [\n"
-            << "x_launch: " << final_est(0) << ",\n"
-            << "v_launch: " << final_est(1) << ",\n"
-            << "t_launch: " << final_est(2) << ",\n"
-            << "theta_launch: " << final_est(3) << "]\n\n";
-
+  Eigen::Vector2d final_est = circ_est.state();
+  std::cout << "Final estimated state after " << circ_iterations << " iterations: [R1: " << final_est(0) << ", R2: " << final_est(1) << "]\n\n";
   return 0;
 }
